@@ -37,5 +37,5 @@ Obre `http://localhost:10000`. La taula de jugadors es crea automàticament al p
 - Economia: 7 monedes per onada completada (màxim 10 recompenses per partida) i 18 monedes per guanyar un duel en línia. Les recompenses d'onada es validen al servidor.
 - Botiga retro amb vuit naus, habilitats diferents i una botiga de colors per a Pong. Als duels d'Invaders, els dos jugadors utilitzen la nau clàssica.
 - Mode espectador per a partides de Pong i partides solitàries d'Invaders.
-- Panell d'administració exclusiu del compte `URIF753`, amb llista de jugadors, reinici de monedes o naus, compensacions i eliminació de comptes. Les contrasenyes no es poden consultar: només se'n desen hashes.
+- Panell d'administració exclusiu del compte `URIF753`, amb llista de jugadors i les seves naus, retirada d'una nau concreta, reinici de monedes o de tot l'hangar, compensacions i eliminació de comptes. Les contrasenyes no es poden consultar: només se'n desen hashes.
 - La sessió queda recordada en aquest navegador durant 30 dies; no es desa la contrasenya.

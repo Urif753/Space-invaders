@@ -296,13 +296,17 @@ app.get("/api/me", requireAuth, async (req, res) => {
 
 app.get("/api/admin/players", requireAuth, requireAdmin, async (_req, res) => {
   try {
-    const result = await pool.query("SELECT username, monedes FROM players ORDER BY username ASC");
+    const result = await pool.query(
+      "SELECT username, monedes, nau_equipada, naus_comprades FROM players ORDER BY username ASC"
+    );
     const onlineUsers = new Set(
       [...io.sockets.sockets.values()].map((socket) => socket.data.username)
     );
     return res.json(result.rows.map((player) => ({
       username: player.username,
       monedes: player.monedes,
+      nauEquipada: player.nau_equipada,
+      nausComprades: player.naus_comprades,
       online: onlineUsers.has(player.username)
     })));
   } catch (error) {
@@ -369,6 +373,46 @@ app.post("/api/admin/reset-ships", requireAuth, requireAdmin, async (req, res) =
   } catch (error) {
     console.error("No s'han pogut reiniciar les naus del jugador:", error);
     return res.status(500).json({ error: "No s'han pogut reiniciar les naus." });
+  }
+});
+
+app.post("/api/admin/remove-ship", requireAuth, requireAdmin, async (req, res) => {
+  const username = typeof req.body?.username === "string"
+    ? req.body.username.trim().toUpperCase()
+    : "";
+  const shipId = boundedInteger(req.body?.shipId, -1, shipPrices.length - 1);
+  if (!validateUsername(username) || shipId < 1) {
+    return res.status(400).json({ error: "El jugador o la nau seleccionada no son valids." });
+  }
+
+  try {
+    const result = await pool.query(
+      `UPDATE players
+          SET naus_comprades = jsonb_set(naus_comprades, ARRAY[($2::integer)::text], 'false'::jsonb, false),
+              nau_equipada = CASE WHEN nau_equipada = $2 THEN 0 ELSE nau_equipada END
+        WHERE username = $1
+          AND naus_comprades ->> ($2::integer) = 'true'
+        RETURNING nau_equipada, naus_comprades`,
+      [username, shipId]
+    );
+    if (!result.rowCount) {
+      const player = await pool.query("SELECT username FROM players WHERE username = $1", [username]);
+      if (!player.rowCount) return res.status(404).json({ error: "No s'ha trobat aquest jugador." });
+      return res.status(409).json({ error: "Aquest jugador no té aquesta nau." });
+    }
+
+    const data = {
+      username,
+      nauEquipada: result.rows[0].nau_equipada,
+      nausComprades: result.rows[0].naus_comprades
+    };
+    for (const socket of io.sockets.sockets.values()) {
+      if (socket.data.username === username) socket.emit("admin_ship_removed", data);
+    }
+    return res.json({ ok: true, ...data });
+  } catch (error) {
+    console.error("No s'ha pogut eliminar la nau del jugador:", error);
+    return res.status(500).json({ error: "No s'ha pogut eliminar la nau." });
   }
 });
 
