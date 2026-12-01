@@ -1,6 +1,6 @@
 # Space Invaders Online
 
-Versio preparada per publicar el joc i el seu servidor amb GitHub i Render. El servidor inclou comptes amb contrasenyes xifrades, desat de perfil a PostgreSQL, rànquings i partides multijugador d'Invaders i Pong.
+Versio preparada per publicar el joc i el seu servidor amb GitHub i Render. El servidor inclou comptes amb contrasenyes hashades amb bcrypt, desat de perfil a PostgreSQL, rànquings i partides multijugador d'Invaders i Pong.
 
 ## Publicar amb GitHub i Render
 
@@ -34,7 +34,8 @@ Obre `http://localhost:10000`. La taula de jugadors es crea automàticament al p
 ## Funcions del joc
 
 - Xat global en temps real al menú, amb reaccions ràpides i avisos de rècords i partides noves.
-- Economia: 7 monedes per onada completada i 18 monedes per guanyar un duel en línia. Les compres i les recompenses s'actualitzen al servidor.
+- Economia: 7 monedes per onada completada (màxim 10 recompenses per partida) i 18 monedes per guanyar un duel en línia. Les recompenses d'onada es validen al servidor.
 - Botiga retro amb vuit naus, habilitats diferents i una botiga de colors per a Pong. Als duels d'Invaders, els dos jugadors utilitzen la nau clàssica.
-- Mode espectador de Pong: es poden veure les partides en directe, però els espectadors no poden moure les pales.
-- Panell d'administració exclusiu del compte `URIF753`, amb llista de jugadors connectats i reinici de monedes.
+- Mode espectador per a partides de Pong i partides solitàries d'Invaders.
+- Panell d'administració exclusiu del compte `URIF753`, amb llista de jugadors, reinici de monedes o naus, compensacions i eliminació de comptes. Les contrasenyes no es poden consultar: només se'n desen hashes.
+- La sessió queda recordada en aquest navegador durant 30 dies; no es desa la contrasenya.

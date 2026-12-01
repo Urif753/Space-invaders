@@ -26,6 +26,7 @@ const httpServer = http.createServer(app);
 const io = new Server(httpServer);
 const queues = { aliens: [], pong: [] };
 const rooms = new Map();
+const soloGames = new Map();
 const chatHistory = [];
 const shipPrices = [0, 50, 120, 200, 350, 500, 750, 1200];
 const pongColorPrices = new Map([
@@ -91,6 +92,77 @@ function pongState(room) {
   };
 }
 
+function soloGameList() {
+  return [...soloGames.values()].map((game) => ({
+    gameId: game.id,
+    username: game.username,
+    score: game.state?.score || 0,
+    wave: game.state?.wave || 1,
+    spectators: game.spectators.size
+  }));
+}
+
+function publishSoloGames() {
+  io.emit("live_solo_games", soloGameList());
+}
+
+function closeSoloGame(socketId, reason = "La partida ha finalitzat.") {
+  const game = soloGames.get(socketId);
+  if (!game) return;
+  io.to(game.roomId).emit("solo_game_ended", { gameId: game.id, reason });
+  soloGames.delete(socketId);
+  publishSoloGames();
+}
+
+function normalizeSoloState(data) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  const point = (item) => item && Number.isFinite(item.x) && Number.isFinite(item.y)
+    ? { x: Math.max(-40, Math.min(640, item.x)), y: Math.max(-40, Math.min(480, item.y)) }
+    : null;
+  const playerPoint = point(data.player);
+  const aliens = Array.isArray(data.aliens) && data.aliens.length <= 55
+    ? data.aliens.map((item) => {
+        const position = point(item);
+        if (!position || !Number.isFinite(item.width) || !Number.isFinite(item.height)) return null;
+        return {
+          ...position,
+          width: Math.max(1, Math.min(60, item.width)),
+          height: Math.max(1, Math.min(40, item.height)),
+          color: typeof item.color === "string" && /^#[0-9a-f]{6}$/i.test(item.color) ? item.color : "#00ff00"
+        };
+      })
+    : null;
+  const projectiles = (items) => Array.isArray(items) && items.length <= 40
+    ? items.map((item) => {
+        const position = point(item);
+        if (!position || !Number.isFinite(item.width) || !Number.isFinite(item.height)) return null;
+        return {
+          ...position,
+          width: Math.max(1, Math.min(20, item.width)),
+          height: Math.max(1, Math.min(30, item.height))
+        };
+      })
+    : null;
+  const playerShots = projectiles(data.playerShots);
+  const enemyShots = projectiles(data.enemyShots);
+  if (!playerPoint || !aliens || aliens.some((item) => !item) || !playerShots || playerShots.some((item) => !item) ||
+      !enemyShots || enemyShots.some((item) => !item) ||
+      !Number.isInteger(data.score) || data.score < 0 || data.score > 100000000 ||
+      !Number.isInteger(data.lives) || data.lives < 0 || data.lives > 10 ||
+      !Number.isInteger(data.wave) || data.wave < 1 || data.wave > 10000 ||
+      typeof data.playerColor !== "string" || !/^#[0-9a-f]{6}$/i.test(data.playerColor)) return null;
+  return {
+    player: playerPoint,
+    playerColor: data.playerColor,
+    aliens,
+    playerShots,
+    enemyShots,
+    score: data.score,
+    lives: data.lives,
+    wave: data.wave
+  };
+}
+
 async function getProfile(username) {
   const result = await pool.query(
     `SELECT username, record, monedes, nau_equipada, naus_comprades,
@@ -101,18 +173,35 @@ async function getProfile(username) {
   return result.rows[0] || null;
 }
 
-function createToken(username) {
-  return jwt.sign({ username }, jwtSecret, { expiresIn: "30d" });
+function createToken(username, authVersion) {
+  return jwt.sign({ username, authVersion }, jwtSecret, { expiresIn: "30d" });
 }
 
-function requireAuth(req, res, next) {
+async function requireAuth(req, res, next) {
   const header = req.get("authorization") || "";
   const token = header.startsWith("Bearer ") ? header.slice(7) : "";
+  let claims;
   try {
-    req.player = jwt.verify(token, jwtSecret);
-    next();
+    claims = jwt.verify(token, jwtSecret);
   } catch {
-    res.status(401).json({ error: "La sessio ha caducat. Torna a iniciar sessio." });
+    return res.status(401).json({ error: "La sessio ha caducat. Torna a iniciar sessio." });
+  }
+  if (typeof claims.username !== "string" || !Number.isInteger(claims.authVersion)) {
+    return res.status(401).json({ error: "La sessio no es valida. Torna a iniciar sessio." });
+  }
+  try {
+    const result = await pool.query(
+      "SELECT auth_version FROM players WHERE username = $1",
+      [claims.username]
+    );
+    if (!result.rowCount || Number(result.rows[0].auth_version) !== claims.authVersion) {
+      return res.status(401).json({ error: "La sessio ha caducat. Torna a iniciar sessio." });
+    }
+    req.player = claims;
+    return next();
+  } catch (error) {
+    console.error("No s'ha pogut verificar la sessio:", error);
+    return res.status(500).json({ error: "No s'ha pogut verificar la sessio." });
   }
 }
 
@@ -151,11 +240,11 @@ app.post("/api/register", async (req, res) => {
   try {
     const passwordHash = await bcrypt.hash(password, 12);
     const result = await pool.query(
-      `INSERT INTO players (username, password_hash)
-       VALUES ($1, $2)
+      `INSERT INTO players (username, password_hash, auth_version)
+       VALUES ($1, $2, $3)
        ON CONFLICT (username) DO NOTHING
        RETURNING username`,
-      [username, passwordHash]
+      [username, passwordHash, crypto.randomInt(1, 2147483647)]
     );
     if (!result.rowCount) return res.status(409).json({ error: "Aquest nom d'usuari ja existeix." });
     return res.status(201).json({ ok: true });
@@ -178,7 +267,7 @@ app.post("/api/login", async (req, res) => {
 
   try {
     const result = await pool.query(
-      `SELECT username, password_hash, record, monedes, nau_equipada, naus_comprades,
+      `SELECT username, password_hash, auth_version, record, monedes, nau_equipada, naus_comprades,
               pong_duel_wins, pong_colores_comprados, pong_color_equipado
          FROM players WHERE username = $1`,
       [username]
@@ -187,7 +276,7 @@ app.post("/api/login", async (req, res) => {
     if (!player || !(await bcrypt.compare(password, player.password_hash))) {
       return res.status(401).json({ error: "Usuari o contrasenya incorrectes." });
     }
-    return res.json({ token: createToken(username), ...publicProfile(player) });
+    return res.json({ token: createToken(username, Number(player.auth_version)), ...publicProfile(player) });
   } catch (error) {
     console.error("No s'ha pogut iniciar sessio:", error);
     return res.status(500).json({ error: "No s'ha pogut iniciar sessio." });
@@ -280,6 +369,77 @@ app.post("/api/admin/reset-ships", requireAuth, requireAdmin, async (req, res) =
   } catch (error) {
     console.error("No s'han pogut reiniciar les naus del jugador:", error);
     return res.status(500).json({ error: "No s'han pogut reiniciar les naus." });
+  }
+});
+
+app.post("/api/admin/grant-coins", requireAuth, requireAdmin, async (req, res) => {
+  const username = typeof req.body?.username === "string"
+    ? req.body.username.trim().toUpperCase()
+    : "";
+  const amount = boundedInteger(req.body?.amount, -1, 10000);
+  if (!validateUsername(username) || amount < 1) {
+    return res.status(400).json({ error: "El jugador o la quantitat no son valids (1-10.000 monedes)." });
+  }
+
+  let client;
+  try {
+    client = await pool.connect();
+    await client.query("BEGIN");
+    const result = await client.query(
+      "UPDATE players SET monedes = monedes + $2 WHERE username = $1 RETURNING monedes",
+      [username, amount]
+    );
+    if (!result.rowCount) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "No s'ha trobat aquest jugador." });
+    }
+    await client.query(
+      `INSERT INTO admin_coin_adjustments (admin_username, player_username, amount)
+       VALUES ($1, $2, $3)`,
+      [req.player.username, username, amount]
+    );
+    await client.query("COMMIT");
+
+    for (const socket of io.sockets.sockets.values()) {
+      if (socket.data.username === username) {
+        socket.emit("admin_coins_granted", { username, monedes: result.rows[0].monedes, amount });
+      }
+    }
+    return res.json({ ok: true, username, monedes: result.rows[0].monedes, amount });
+  } catch (error) {
+    if (client) {
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        console.error("No s'ha pogut desfer la compensacio:", rollbackError);
+      }
+    }
+    console.error("No s'ha pogut donar la compensacio:", error);
+    return res.status(500).json({ error: "No s'ha pogut donar la compensacio." });
+  } finally {
+    if (client) client.release();
+  }
+});
+
+app.delete("/api/admin/players/:username", requireAuth, requireAdmin, async (req, res) => {
+  const username = typeof req.params.username === "string" ? req.params.username.trim().toUpperCase() : "";
+  if (!validateUsername(username) || username === adminUsername) {
+    return res.status(400).json({ error: "No es pot eliminar aquest compte." });
+  }
+
+  try {
+    const result = await pool.query(
+      "DELETE FROM players WHERE username = $1 RETURNING username",
+      [username]
+    );
+    if (!result.rowCount) return res.status(404).json({ error: "No s'ha trobat aquest jugador." });
+    for (const socket of io.sockets.sockets.values()) {
+      if (socket.data.username === username) socket.disconnect(true);
+    }
+    return res.json({ ok: true, username });
+  } catch (error) {
+    console.error("No s'ha pogut eliminar el compte:", error);
+    return res.status(500).json({ error: "No s'ha pogut eliminar el compte." });
   }
 });
 
@@ -581,20 +741,36 @@ function updatePong(room) {
   io.to(room.id).emit("pong_estado", pongState(room));
 }
 
-io.use((socket, next) => {
+io.use(async (socket, next) => {
+  let claims;
   try {
-    const claims = jwt.verify(socket.handshake.auth?.token || "", jwtSecret);
-    if (typeof claims.username !== "string") return next(new Error("Cal iniciar sessio."));
-    socket.data.username = claims.username;
-    return next();
+    claims = jwt.verify(socket.handshake.auth?.token || "", jwtSecret);
   } catch {
     return next(new Error("Sessio no valida. Torna a iniciar sessio."));
+  }
+  if (typeof claims.username !== "string" || !Number.isInteger(claims.authVersion)) {
+    return next(new Error("Cal iniciar sessio."));
+  }
+  try {
+    const result = await pool.query(
+      "SELECT auth_version FROM players WHERE username = $1",
+      [claims.username]
+    );
+    if (!result.rowCount || Number(result.rows[0].auth_version) !== claims.authVersion) {
+      return next(new Error("La sessio ha caducat. Torna a iniciar sessio."));
+    }
+    socket.data.username = claims.username;
+    return next();
+  } catch (error) {
+    console.error("No s'ha pogut verificar la sessio del WebSocket:", error);
+    return next(new Error("No s'ha pogut verificar la sessio."));
   }
 });
 
 io.on("connection", (socket) => {
   socket.emit("chat_history", chatHistory);
   socket.emit("live_pong_rooms", livePongRooms());
+  socket.emit("live_solo_games", soloGameList());
 
   socket.on("chat_message", (data = {}) => {
     if (!data || typeof data.text !== "string") return;
@@ -621,6 +797,113 @@ io.on("connection", (socket) => {
   });
 
   socket.on("list_live_pong", () => socket.emit("live_pong_rooms", livePongRooms()));
+
+  socket.on("list_live_solo_games", () => socket.emit("live_solo_games", soloGameList()));
+
+  socket.on("solo_game_start", () => {
+    if ([...rooms.values()].some((room) => room.players.includes(socket.id))) return;
+    if (soloGames.has(socket.id)) return;
+    const id = crypto.randomUUID();
+    soloGames.set(socket.id, {
+      id,
+      roomId: `solo:${id}`,
+      username: socket.data.username,
+      state: null,
+      spectators: new Set(),
+      wave: 1,
+      waveStartedAt: Date.now(),
+      waveRewards: 0,
+      lastStateAt: 0,
+      lastListAt: 0
+    });
+    publishSoloGames();
+  });
+
+  socket.on("solo_game_state", async (data) => {
+    const game = soloGames.get(socket.id);
+    if (!game) return;
+    const now = Date.now();
+    if (now - game.lastStateAt < 120) return;
+    const state = normalizeSoloState(data);
+    if (!state || state.wave < game.wave || state.wave > game.wave + 1) return;
+    game.lastStateAt = now;
+
+    const previousState = game.state;
+    if (state.wave === game.wave + 1) {
+      const completedWave = previousState &&
+        previousState.aliens.length > 0 &&
+        state.aliens.length === 55 &&
+        state.score >= previousState.score + 30;
+      if (!completedWave) return;
+      game.wave = state.wave;
+      const enoughPlayTime = now - game.waveStartedAt >= 15000;
+      game.waveStartedAt = now;
+      if (enoughPlayTime && game.waveRewards < 10) {
+        try {
+          const result = await pool.query(
+            `UPDATE players
+                SET monedes = monedes + $2, last_wave_reward_at = NOW()
+              WHERE username = $1
+                AND (last_wave_reward_at IS NULL OR last_wave_reward_at < NOW() - INTERVAL '15 seconds')
+              RETURNING monedes`,
+            [socket.data.username, waveReward]
+          );
+          if (result.rowCount) {
+            game.waveRewards += 1;
+            socket.emit("wallet_updated", { monedes: result.rows[0].monedes, reward: waveReward });
+          } else {
+            socket.emit("wave_reward_denied", { error: "Espera uns segons abans de reclamar una altra recompensa." });
+          }
+        } catch (error) {
+          console.error("No s'ha pogut lliurar la recompensa de l'onada:", error);
+          socket.emit("wave_reward_denied", { error: "No s'ha pogut lliurar la recompensa." });
+        }
+      }
+    }
+
+    game.state = state;
+    if (now - game.lastListAt >= 3000) {
+      game.lastListAt = now;
+      publishSoloGames();
+    }
+    io.to(game.roomId).emit("solo_game_state", { ...state, gameId: game.id, username: game.username });
+    if (state.lives === 0) closeSoloGame(socket.id, "La partida ha acabat.");
+  });
+
+  socket.on("solo_game_end", () => closeSoloGame(socket.id));
+
+  socket.on("watch_solo_game", (data = {}) => {
+    if (typeof data.gameId !== "string") return;
+    if ([...rooms.values()].some((room) => room.players.includes(socket.id))) {
+      return socket.emit("watch_error", "No pots visionar una partida mentre estàs jugant.");
+    }
+    const gameEntry = [...soloGames.entries()].find(([, game]) => game.id === data.gameId);
+    if (!gameEntry || gameEntry[1].username === socket.data.username || gameEntry[1].spectators.size >= 20) {
+      return socket.emit("watch_error", "Aquesta partida ja no es pot visionar.");
+    }
+    for (const [, game] of soloGames) {
+      if (game.spectators.delete(socket.id)) socket.leave(game.roomId);
+    }
+    const [ownerId, game] = gameEntry;
+    game.spectators.add(socket.id);
+    socket.data.watchingSoloGame = ownerId;
+    socket.join(game.roomId);
+    socket.emit("solo_game_watching", {
+      gameId: game.id,
+      username: game.username,
+      state: game.state
+    });
+    publishSoloGames();
+  });
+
+  socket.on("stop_watching_solo", () => {
+    for (const game of soloGames.values()) {
+      if (!game.spectators.delete(socket.id)) continue;
+      socket.leave(game.roomId);
+    }
+    delete socket.data.watchingSoloGame;
+    publishSoloGames();
+  });
 
   socket.on("watch_pong", (data = {}) => {
     if (!data || typeof data.roomId !== "string") return;
@@ -650,29 +933,6 @@ io.on("connection", (socket) => {
       socket.leave(room.id);
     }
     publishLivePongRooms();
-  });
-
-  socket.on("claim_wave_reward", async () => {
-    const now = Date.now();
-    if (now - (socket.data.lastWaveClaimAt || 0) < 10000) return;
-    socket.data.lastWaveClaimAt = now;
-    try {
-      const result = await pool.query(
-        `UPDATE players
-            SET monedes = monedes + $2, last_wave_reward_at = NOW()
-          WHERE username = $1
-            AND (last_wave_reward_at IS NULL OR last_wave_reward_at < NOW() - INTERVAL '15 seconds')
-          RETURNING monedes`,
-        [socket.data.username, waveReward]
-      );
-      if (!result.rowCount) {
-        return socket.emit("wave_reward_denied", { error: "Espera uns segons abans de reclamar una altra recompensa." });
-      }
-      socket.emit("wallet_updated", { monedes: result.rows[0].monedes, reward: waveReward });
-    } catch (error) {
-      console.error("No s'ha pogut lliurar la recompensa de l'onada:", error);
-      socket.emit("wave_reward_denied", { error: "No s'ha pogut lliurar la recompensa." });
-    }
   });
 
   socket.on("buscar_duel", () => queuePlayer(socket, "aliens"));
@@ -714,6 +974,13 @@ io.on("connection", (socket) => {
 
   socket.on("disconnect", () => {
     removeFromQueue(socket);
+    closeSoloGame(socket.id, "El jugador s'ha desconnectat.");
+    for (const game of soloGames.values()) {
+      if (!game.spectators.delete(socket.id)) continue;
+      socket.leave(game.roomId);
+    }
+    delete socket.data.watchingSoloGame;
+    publishSoloGames();
     for (const room of rooms.values()) {
       if (room.spectators.delete(socket.id)) publishLivePongRooms();
     }
@@ -734,6 +1001,7 @@ async function start() {
     CREATE TABLE IF NOT EXISTS players (
       username VARCHAR(12) PRIMARY KEY,
       password_hash TEXT NOT NULL,
+      auth_version BIGINT NOT NULL DEFAULT 0,
       record INTEGER NOT NULL DEFAULT 0,
       monedes INTEGER NOT NULL DEFAULT 0,
       nau_equipada INTEGER NOT NULL DEFAULT 0,
@@ -744,7 +1012,17 @@ async function start() {
       last_wave_reward_at TIMESTAMPTZ
     )
   `);
+  await pool.query("ALTER TABLE players ADD COLUMN IF NOT EXISTS auth_version BIGINT NOT NULL DEFAULT 0");
   await pool.query("ALTER TABLE players ADD COLUMN IF NOT EXISTS last_wave_reward_at TIMESTAMPTZ");
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS admin_coin_adjustments (
+      id BIGSERIAL PRIMARY KEY,
+      admin_username VARCHAR(12) NOT NULL,
+      player_username VARCHAR(12) NOT NULL,
+      amount INTEGER NOT NULL CHECK (amount > 0),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
   await pool.query(
     `ALTER TABLE players
        ALTER COLUMN naus_comprades
