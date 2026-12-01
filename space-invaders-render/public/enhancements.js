@@ -57,6 +57,8 @@
         </form>
         <h3 class="retro-section-title">PARTIDES DE PONG EN DIRECTE</h3>
         <div id="spectator-list" class="spectator-list"><span class="retro-muted">Cap partida en directe.</span></div>
+        <h3 class="retro-section-title">SPACE INVADERS EN SOLITARI</h3>
+        <div id="solo-spectator-list" class="spectator-list"><span class="retro-muted">Cap partida en directe.</span></div>
         <div id="social-status" class="social-status" role="status" aria-live="polite"></div>
     `;
     middleContent.style.display = "none";
@@ -98,6 +100,12 @@
     document.getElementById("pantalla-retro").appendChild(spectatorBar);
     spectatorBar.hidden = true;
     let spectating = false;
+    let spectatingSolo = false;
+    let soloSpectatorGameId = "";
+    let soloSpectatorState = null;
+    let soloSpectatorAnimId = 0;
+    let soloGameWave = 1;
+    let soloStreamTimer = null;
 
     function renderShipCatalog() {
         const grid = document.getElementById("shop-ships");
@@ -289,7 +297,83 @@
         });
     }
 
+    function renderLiveSoloGames(games) {
+        const list = document.getElementById("solo-spectator-list");
+        list.replaceChildren();
+        const watchableGames = games.filter((game) => game.username !== usuariSessio);
+        if (!watchableGames.length) {
+            list.appendChild(html("span", "retro-muted", "Cap partida en directe."));
+            return;
+        }
+        watchableGames.forEach((game) => {
+            const row = html("div", "spectator-row");
+            const title = html("span", "spectator-players", `${game.username} · ONADA ${game.wave} · ${game.score} PUNTS`);
+            const watch = html("button", "spectator-watch", `👁 ${game.spectators}`);
+            watch.type = "button";
+            watch.title = "Visionar partida en solitari";
+            watch.disabled = !socket.connected;
+            watch.addEventListener("click", () => {
+                document.getElementById("social-status").textContent = "Connectant amb la partida...";
+                socket.emit("watch_solo_game", { gameId: game.gameId });
+            });
+            row.append(title, watch);
+            list.appendChild(row);
+        });
+    }
+
+    function drawSoloSpectatorFrame() {
+        if (!spectatingSolo) return;
+        ctx.fillStyle = "#020202";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = "#00ff00";
+        ctx.font = "14px monospace";
+        ctx.fillText("SPACE INVADERS · EN DIRECTE", 14, 22);
+        if (soloSpectatorState) {
+            const state = soloSpectatorState;
+            ctx.fillStyle = "#ffcc00";
+            ctx.fillText(`${state.username}  ONADA ${state.wave}  PUNTS ${state.score}  VIDES ${state.lives}`, 14, 44);
+            for (const alien of state.aliens) {
+                ctx.fillStyle = alien.color;
+                ctx.fillRect(alien.x, alien.y, alien.width, alien.height);
+            }
+            ctx.fillStyle = "#00ffff";
+            for (const shot of state.playerShots) ctx.fillRect(shot.x, shot.y, shot.width, shot.height);
+            ctx.fillStyle = "#ff3366";
+            for (const shot of state.enemyShots) ctx.fillRect(shot.x, shot.y, shot.width, shot.height);
+            ctx.fillStyle = state.playerColor;
+            ctx.fillRect(state.player.x, state.player.y, 30, 16);
+            ctx.fillRect(state.player.x + 12, state.player.y - 5, 6, 5);
+        } else {
+            ctx.fillStyle = "#aaa";
+            ctx.fillText("ESPERANT DADES DE LA PARTIDA...", 14, 52);
+        }
+        soloSpectatorAnimId = requestAnimationFrame(drawSoloSpectatorFrame);
+    }
+
+    function setSoloSpectatorMode(data) {
+        stopSoloGameStream();
+        cancelAnimationFrame(soloSpectatorAnimId);
+        cancelAnimationFrame(idAnimacio);
+        spectatingSolo = true;
+        soloSpectatorGameId = data.gameId;
+        soloSpectatorState = data.state ? { ...data.state, username: data.username } : null;
+        enPong = false;
+        enDuel = false;
+        document.getElementById("menu-principal").style.display = "none";
+        document.getElementById("pantalla-retro").style.display = "block";
+        document.getElementById("invadersCanvas").style.display = "block";
+        document.getElementById("pongCanvas").style.display = "none";
+        document.getElementById("marcador-duel").style.display = "none";
+        document.getElementById("marcador-pong").style.display = "none";
+        spectatorBar.hidden = false;
+        drawSoloSpectatorFrame();
+        document.getElementById("social-status").textContent = "";
+    }
+
     function setSpectatorMode(data) {
+        spectatingSolo = false;
+        soloSpectatorGameId = "";
+        cancelAnimationFrame(soloSpectatorAnimId);
         spectating = true;
         enPong = true;
         enDuel = false;
@@ -315,6 +399,18 @@
     }
 
     function leaveSpectatorMode() {
+        if (spectatingSolo) {
+            socket.emit("stop_watching_solo");
+            spectatingSolo = false;
+            soloSpectatorGameId = "";
+            soloSpectatorState = null;
+            cancelAnimationFrame(soloSpectatorAnimId);
+            spectatorBar.hidden = true;
+            document.getElementById("pantalla-retro").style.display = "none";
+            document.getElementById("menu-principal").style.display = "flex";
+            carregarRanquingGlobal();
+            return;
+        }
         socket.emit("stop_watching");
         spectating = false;
         enPong = false;
@@ -323,6 +419,35 @@
         document.getElementById("pantalla-retro").style.display = "none";
         document.getElementById("menu-principal").style.display = "flex";
         carregarRanquingGlobal();
+    }
+
+    function publishSoloGameState() {
+        if (!socket.connected || modoOffline || !usuariSessio || enDuel || spectatingSolo) return;
+        socket.emit("solo_game_state", {
+            player: { x: player.x, y: player.y },
+            playerColor: player.color,
+            aliens: aliens.map(({ x, y, width, height, color }) => ({ x, y, width, height, color })),
+            playerShots: balesJugador.map(({ x, y, width, height }) => ({ x, y, width, height })),
+            enemyShots: balesEnemics.map(({ x, y, width, height }) => ({ x, y, width, height })),
+            score: puntuacio,
+            lives: Math.max(0, player.vides),
+            wave: soloGameWave
+        });
+    }
+
+    function startSoloGameStream() {
+        stopSoloGameStream();
+        if (!socket.connected || modoOffline || !usuariSessio) return;
+        soloGameWave = 1;
+        socket.emit("solo_game_start");
+        publishSoloGameState();
+        soloStreamTimer = setInterval(publishSoloGameState, 160);
+    }
+
+    function stopSoloGameStream() {
+        if (soloStreamTimer) clearInterval(soloStreamTimer);
+        soloStreamTimer = null;
+        if (socket.connected) socket.emit("solo_game_end");
     }
 
     document.querySelectorAll(".shop-tab").forEach((tab) => {
@@ -366,10 +491,18 @@
         document.getElementById("social-status").textContent = message;
     });
     socket.on("live_pong_rooms", renderLivePongRooms);
+    socket.on("live_solo_games", renderLiveSoloGames);
     socket.on("watch_error", (message) => {
         document.getElementById("social-status").textContent = message;
     });
     socket.on("pong_spectating", setSpectatorMode);
+    socket.on("solo_game_watching", setSoloSpectatorMode);
+    socket.on("solo_game_state", (data) => {
+        if (spectatingSolo && data.gameId === soloSpectatorGameId) soloSpectatorState = data;
+    });
+    socket.on("solo_game_ended", (data) => {
+        if (spectatingSolo && data.gameId === soloSpectatorGameId) leaveSpectatorMode();
+    });
     socket.on("pong_estado", (data) => {
         if (!spectating) return;
         pongPalJugador.y = data.pala1.y;
@@ -380,6 +513,7 @@
     socket.on("connect", () => {
         updateAuthControls();
         socket.emit("list_live_pong");
+        socket.emit("list_live_solo_games");
     });
     socket.on("disconnect", updateAuthControls);
     socket.on("duel_reward", (data) => {
@@ -409,6 +543,77 @@
         updateShopCatalog();
         const status = document.getElementById("shop-status");
         if (status) status.textContent = "Hangar reiniciat per l'administració.";
+    });
+    const updateAdminWallet = (data) => {
+        if (data.username !== usuariSessio) return;
+        monedes = data.monedes;
+        guardarDatosLocal();
+        document.getElementById("menu-monedes").textContent = String(monedes);
+        document.getElementById("joc-monedes").textContent = String(monedes);
+        updateShopCatalog();
+    };
+    socket.on("admin_coins_reset", updateAdminWallet);
+    socket.on("admin_coins_granted", updateAdminWallet);
+
+    document.getElementById("admin-grant-coins").addEventListener("click", async () => {
+        const username = document.getElementById("admin-player-select").value;
+        const amount = Number(document.getElementById("admin-grant-amount").value);
+        if (!username || !Number.isInteger(amount) || amount < 1 || amount > 10000) {
+            document.getElementById("admin-status").textContent = "Introdueix una quantitat sencera entre 1 i 10.000.";
+            return;
+        }
+        if (!confirm(`Donar ${amount} monedes a ${username}?`)) return;
+
+        const button = document.getElementById("admin-grant-coins");
+        const status = document.getElementById("admin-status");
+        button.disabled = true;
+        status.textContent = "Afegint compensació...";
+        try {
+            const response = await fetch("/api/admin/grant-coins", {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    Authorization: `Bearer ${localStorage.getItem("space_invaders_token")}`
+                },
+                body: JSON.stringify({ username, amount })
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "No s'ha pogut donar la compensació.");
+            await carregarAdminPlayers();
+            status.textContent = `${result.amount} monedes afegides a ${result.username}.`;
+        } catch (error) {
+            status.textContent = error.message;
+        } finally {
+            button.disabled = false;
+        }
+    });
+
+    document.getElementById("admin-delete-player").addEventListener("click", async () => {
+        const username = document.getElementById("admin-player-select").value;
+        if (!username || username === usuariSessio) {
+            document.getElementById("admin-status").textContent = "No pots eliminar el teu propi compte.";
+            return;
+        }
+        if (!confirm(`ELIMINAR DEFINITIVAMENT el compte ${username} i desconnectar els seus dispositius?`)) return;
+
+        const button = document.getElementById("admin-delete-player");
+        const status = document.getElementById("admin-status");
+        button.disabled = true;
+        status.textContent = "Eliminant compte...";
+        try {
+            const response = await fetch(`/api/admin/players/${encodeURIComponent(username)}`, {
+                method: "DELETE",
+                headers: { Authorization: `Bearer ${localStorage.getItem("space_invaders_token")}` }
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "No s'ha pogut eliminar el compte.");
+            await carregarAdminPlayers();
+            status.textContent = `Compte ${result.username} eliminat.`;
+        } catch (error) {
+            status.textContent = error.message;
+        } finally {
+            button.disabled = false;
+        }
     });
     document.getElementById("admin-reset-ships").addEventListener("click", async () => {
         const username = document.getElementById("admin-player-select").value;
@@ -440,6 +645,7 @@
     const previousMenuUpdate = actualitzarInterficieMenu;
     actualitzarInterficieMenu = function () {
         previousMenuUpdate();
+        actualitzarAdminPanel();
         updateAuthControls();
         updateShopCatalog();
     };
@@ -476,6 +682,7 @@
             document.getElementById("menu-monedes").textContent = monedes;
             document.getElementById("joc-monedes").textContent = monedes;
         }
+        if (!duelBefore && player.vides <= 0) stopSoloGameStream();
         if (puntuacio > record) record = puntuacio;
 
         for (const bolt of boltsBefore) {
@@ -496,10 +703,14 @@
             }
         }
 
-        const waveCleared = !duelBefore && aliensBefore > 0 && aliens.length === 55;
+        const waveCleared = !duelBefore &&
+            aliensBefore > 0 &&
+            aliensBefore < alienFiles * alienColumnes &&
+            aliens.length === alienFiles * alienColumnes;
         if (waveCleared) {
+            soloGameWave += 1;
             if (socket.connected && !modoOffline) {
-                socket.emit("claim_wave_reward");
+                // The server awards coins after validating the observed wave transition.
             } else {
                 monedes += 7;
                 guardarDatosLocal();
@@ -551,6 +762,7 @@
 
     const previousStartGame = comencarPartida;
     comencarPartida = function (isDuel, ...args) {
+        stopSoloGameStream();
         const equippedShip = nauEquipada;
         activeShip = isDuel ? 0 : equippedShip;
         nauEquipada = activeShip;
@@ -562,6 +774,7 @@
         player.vides = ship.lives;
         player.color = ship.color;
         document.getElementById("joc-vides").textContent = player.vides;
+        if (!isDuel) startSoloGameStream();
         renderShipCatalog();
         return result;
     };
@@ -585,6 +798,93 @@
     renderPongColors();
     updateAuthControls();
     actualitzarInterficieMenu();
+
+    for (let index = 0; index < localStorage.length; index += 1) {
+        const key = localStorage.key(index);
+        if (key && key.startsWith("user_")) {
+            localStorage.removeItem(key);
+            index -= 1;
+        }
+    }
+
+    window.peticioAuth = async (type) => {
+        if (type !== "login" && type !== "register") return;
+        const username = document.getElementById("auth-username").value.trim().toUpperCase();
+        const password = document.getElementById("auth-password").value;
+        if (!username || !password) {
+            alert("Emplena tots els camps.");
+            return;
+        }
+        const buttons = document.querySelectorAll("#zona-auth button");
+        buttons.forEach((button) => { button.disabled = true; });
+        try {
+            const response = await fetch(`/api/${type}`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ username, password })
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.error || "No s'ha pogut completar la petició.");
+            if (type === "register") {
+                alert("Compte creat. Ara pots iniciar sessió.");
+                return;
+            }
+            localStorage.setItem("space_invaders_token", data.token);
+            usuariSessio = data.username;
+            record = data.record;
+            monedes = data.monedes;
+            nauEquipada = data.nauEquipada;
+            nausComprades = data.nausComprades;
+            pongDuelWins = data.pongDuelWins || 0;
+            pongColoresComprados = data.pongColoresComprados || ["#ffffff"];
+            pongColorEquipado = data.pongColorEquipado || "#ffffff";
+            modoOffline = false;
+            servidorDisponible = true;
+            document.getElementById("auth-password").value = "";
+            socket.auth = { token: data.token };
+            if (!socket.connected) socket.connect();
+            actualitzarInterficieMenu();
+            carregarRanquingGlobal();
+        } catch (error) {
+            alert(error.message);
+        } finally {
+            buttons.forEach((button) => { button.disabled = false; });
+        }
+    };
+
+    async function restoreDeviceSession() {
+        const token = localStorage.getItem("space_invaders_token");
+        if (!token || usuariSessio) return;
+        try {
+            const response = await fetch("/api/me", {
+                headers: { Authorization: `Bearer ${token}` }
+            });
+            const result = await response.json();
+            if (!response.ok) {
+                if (response.status === 401) localStorage.removeItem("space_invaders_token");
+                throw new Error(result.error || "No s'ha pogut recuperar la sessio.");
+            }
+            const profile = result.user;
+            usuariSessio = profile.username;
+            record = profile.record;
+            monedes = profile.monedes;
+            nauEquipada = profile.nauEquipada;
+            nausComprades = profile.nausComprades;
+            pongDuelWins = profile.pongDuelWins || 0;
+            pongColoresComprados = profile.pongColoresComprados || ["#ffffff"];
+            pongColorEquipado = profile.pongColorEquipado || "#ffffff";
+            modoOffline = false;
+            servidorDisponible = true;
+            socket.auth = { token };
+            if (!socket.connected) socket.connect();
+            actualitzarInterficieMenu();
+            document.getElementById("social-status").textContent = "";
+        } catch (error) {
+            document.getElementById("social-status").textContent = error.message;
+        }
+    }
+
+    restoreDeviceSession();
     setInterval(() => {
         updateAuthControls();
         if (usuariSessio && socket.connected && document.getElementById("menu-principal").style.display !== "none") {
