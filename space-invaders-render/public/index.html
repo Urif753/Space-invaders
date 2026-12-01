@@ -60,6 +60,8 @@
         .admin-offline-dot { color: #777; }
         .admin-note { color: #aaa; font-size: 12px; line-height: 1.5; }
         #admin-player-select { box-sizing: border-box; width: 100%; margin: 8px 0 4px; padding: 10px; border: 1px solid #514060; border-radius: 6px; background: #08060b; color: #fff; font: 12px monospace; }
+        #admin-ship-select { box-sizing: border-box; width: 100%; margin: 8px 0 4px; padding: 10px; border: 1px solid #514060; border-radius: 6px; background: #08060b; color: #fff; font: 12px monospace; }
+        #admin-ship-inventory { min-height: 32px; padding: 8px; border: 1px solid #292132; background: #0a080d; color: #ddd; font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
         #admin-grant-amount { box-sizing: border-box; width: 100%; margin: 8px 0; padding: 10px; border: 1px solid #514060; border-radius: 6px; background: #08060b; color: #fff; font: 12px monospace; }
         #admin-reset-coins { border: 1px solid #fb7185; border-radius: 6px; background: #7f1d1d; color: #fff; }
         #admin-delete-player { border: 1px solid #fb7185; border-radius: 6px; background: #450a0a; color: #fff; }
@@ -377,6 +379,10 @@ adminDialog.innerHTML = `
                 <h3 style="margin-top:18px;">COMPTE</h3>
                 <p class="admin-note">Les contrasenyes no són visibles: es guarden com a hash i no es poden recuperar.</p>
                 <button class="btn-accio" id="admin-delete-player">ELIMINAR COMPTE</button>
+                <h3 style="margin-top:18px;">HANGAR DEL JUGADOR</h3>
+                <div id="admin-ship-inventory" aria-live="polite">Selecciona un jugador per veure les seves naus.</div>
+                <select id="admin-ship-select" aria-label="Selecciona una nau comprada"></select>
+                <button class="btn-accio" id="admin-remove-ship" style="background:#713f12;color:#fff;">ELIMINAR NOMÉS AQUESTA NAU</button>
                 <button class="btn-accio" id="admin-reset-ships" style="background:#713f12;color:#fff;">REINICIAR NAUS</button>
                 <div id="admin-status" role="status" aria-live="polite"></div>
             </section>
@@ -405,6 +411,41 @@ adminDialog.addEventListener("click", (event) => {
     if (event.target === adminDialog) adminDialog.close();
 });
 
+const adminShipNames = ["CLÀSSICA", "VELOX", "METRALLADORA", "TITAN", "DOBLE CANÓ", "ESCOPETA", "TELEDIRIGIDA", "DESTRUCTORA"];
+let adminPlayers = [];
+
+function actualitzarAdminHangar() {
+    const player = adminPlayers.find((item) => item.username === document.getElementById("admin-player-select").value);
+    const inventory = document.getElementById("admin-ship-inventory");
+    const shipSelect = document.getElementById("admin-ship-select");
+    const removeButton = document.getElementById("admin-remove-ship");
+    inventory.replaceChildren();
+    shipSelect.replaceChildren();
+    if (!player) {
+        inventory.textContent = "Selecciona un jugador per veure les seves naus.";
+        removeButton.disabled = true;
+        return;
+    }
+
+    const ownedShips = Array.isArray(player.nausComprades) ? player.nausComprades : [];
+    const equipped = adminShipNames[player.nauEquipada] || adminShipNames[0];
+    const ownedNames = ownedShips
+        .map((owned, id) => owned && adminShipNames[id] ? `${adminShipNames[id]}${id === player.nauEquipada ? " (EQUIPADA)" : ""}` : "")
+        .filter(Boolean);
+    inventory.textContent = `EQUIPADA: ${equipped} · COMPRADES: ${ownedNames.join(", ") || "cap"}`;
+
+    ownedShips.forEach((owned, id) => {
+        if (!owned || id === 0 || !adminShipNames[id]) return;
+        const option = document.createElement("option");
+        option.value = String(id);
+        option.textContent = `${adminShipNames[id]}${id === player.nauEquipada ? " (EQUIPADA)" : ""}`;
+        shipSelect.appendChild(option);
+    });
+    removeButton.disabled = shipSelect.options.length === 0;
+}
+
+document.getElementById("admin-player-select").addEventListener("change", actualitzarAdminHangar);
+
 async function carregarAdminPlayers() {
     const status = document.getElementById("admin-status");
     const list = document.getElementById("admin-player-list");
@@ -422,10 +463,12 @@ async function carregarAdminPlayers() {
         const players = await response.json();
         if (!response.ok) throw new Error(players.error || "No s'han pogut carregar els jugadors.");
 
+        adminPlayers = players;
         const onlinePlayers = players.filter((player) => player.online);
         document.getElementById("admin-total").textContent = players.length;
         document.getElementById("admin-online-count").textContent = onlinePlayers.length;
         list.replaceChildren();
+        const selectedUsername = select.value;
         select.replaceChildren();
         if (!players.length) {
             const empty = document.createElement("p");
@@ -456,6 +499,10 @@ async function carregarAdminPlayers() {
             option.textContent = `${player.username} — ${player.monedes} monedes`;
             select.appendChild(option);
         });
+        if (players.some((player) => player.username === selectedUsername)) {
+            select.value = selectedUsername;
+        }
+        actualitzarAdminHangar();
         status.textContent = "";
     } catch (error) {
         status.textContent = error.message;

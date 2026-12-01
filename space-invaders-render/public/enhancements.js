@@ -544,6 +544,16 @@
         const status = document.getElementById("shop-status");
         if (status) status.textContent = "Hangar reiniciat per l'administració.";
     });
+    socket.on("admin_ship_removed", (data) => {
+        if (data.username !== usuariSessio) return;
+        nauEquipada = data.nauEquipada;
+        nausComprades = data.nausComprades;
+        guardarDatosLocal();
+        actualitzarInterficieMenu();
+        updateShopCatalog();
+        const status = document.getElementById("shop-status");
+        if (status) status.textContent = "L'administració ha retirat una nau del teu hangar.";
+    });
     const updateAdminWallet = (data) => {
         if (data.username !== usuariSessio) return;
         monedes = data.monedes;
@@ -634,11 +644,42 @@
             });
             const result = await response.json();
             if (!response.ok) throw new Error(result.error || "No s'han pogut reiniciar les naus.");
+            await carregarAdminPlayers();
             status.textContent = `Hangar de ${result.username} reiniciat correctament.`;
         } catch (error) {
             status.textContent = error.message;
         } finally {
             button.disabled = false;
+        }
+    });
+    document.getElementById("admin-remove-ship").addEventListener("click", async () => {
+        const username = document.getElementById("admin-player-select").value;
+        const shipId = Number(document.getElementById("admin-ship-select").value);
+        const shipName = shipCatalog[shipId]?.name;
+        if (!username || !shipName || shipId < 1) return;
+        if (!confirm(`Treure només la nau ${shipName} del jugador ${username}?`)) return;
+
+        const button = document.getElementById("admin-remove-ship");
+        const status = document.getElementById("admin-status");
+        button.disabled = true;
+        status.textContent = "Retirant la nau...";
+        try {
+            const response = await fetch("/api/admin/remove-ship", {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    Authorization: `Bearer ${localStorage.getItem("space_invaders_token")}`
+                },
+                body: JSON.stringify({ username, shipId })
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "No s'ha pogut retirar la nau.");
+            await carregarAdminPlayers();
+            status.textContent = `Nau ${shipName} retirada del jugador ${result.username}.`;
+        } catch (error) {
+            status.textContent = error.message;
+        } finally {
+            button.disabled = document.getElementById("admin-ship-select").options.length === 0;
         }
     });
 
